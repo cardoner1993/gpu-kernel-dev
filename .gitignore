@@ -1,0 +1,15 @@
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+*.egg-info/
+.DS_Store
+# cloned upstream repos for study (vllm, triton) — never commit
+upstream/
+# local-only reading notes
+notes.md
+# local-only planning scratch
+design.md
+plan.md
+review.md
