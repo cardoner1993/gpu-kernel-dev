@@ -31,6 +31,7 @@ Do in order — each builds on the last.
 | 3 | `triton/ex03_row_reduce.py`    | in-block reduction (`tl.sum`/`tl.max`, axis) |
 | 4 | `triton/ex04_layernorm.py`     | mean/var, normalize, affine (fwd) |
 | 5 | `triton/ex05_matmul.py`        | 2D grid, K-loop accumulate, `tl.dot` |
+| 6 | `triton/ex06_transpose.py`     | 2D grid, strided 2D addressing, transposed store |
 
 Each stub currently `raise NotImplementedError`. Implement the `@triton.jit` kernel,
 delete the raise, run the test.

@@ -15,6 +15,7 @@ from exercises.triton.ex02_fused_add_relu import add_relu
 from exercises.triton.ex03_row_reduce import row_sum
 from exercises.triton.ex04_layernorm import layernorm
 from exercises.triton.ex05_matmul import matmul
+from exercises.triton.ex06_transpose import transpose
 
 
 @pytest.mark.parametrize("n", [1, 100, 1024, 5000])
@@ -53,3 +54,10 @@ def test_matmul(m, k, n):
     torch.manual_seed(0)
     a, b = torch.randn(m, k), torch.randn(k, n)
     torch.testing.assert_close(matmul(a, b), a @ b, atol=1e-3, rtol=1e-3)
+
+
+@pytest.mark.parametrize("shape", [(32, 32), (64, 48), (17, 33)])
+def test_transpose(shape):
+    torch.manual_seed(0)
+    x = torch.randn(*shape)
+    torch.testing.assert_close(transpose(x), x.t())
