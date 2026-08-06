@@ -1,0 +1,17 @@
+[project]
+name = "vllm-deployment"
+version = "0.1.0"
+description = "Mac-side client + gateway for a vLLM server on Modal / a GPU box."
+requires-python = ">=3.12"
+dependencies = [
+    "modal>=0.64",         # modal_deploy.py serve vLLM on a Modal GPU
+    "openai>=1.40",        # client.py
+    "httpx>=0.27",         # client.py / probes
+    "python-dotenv>=1.0",
+    "fastapi>=0.115",      # gateway.py
+    "uvicorn>=0.30",       # gateway.py
+]
+
+# Deps only not an installable package.
+[tool.uv]
+package = false
