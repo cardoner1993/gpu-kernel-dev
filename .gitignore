@@ -3,9 +3,14 @@ __pycache__/
 .pytest_cache/
 .venv/
 venv/
+.vscode/
+# benchmark output written by projects/vllm-deployment tools
+results.csv
+# secrets real .env is local-only; .env.example is the committed template
+.env
 *.egg-info/
 .DS_Store
-# cloned upstream repos for study (vllm, triton) — never commit
+# cloned upstream repos for study (vllm, triton) never commit
 upstream/
 # local-only reading notes
 notes.md

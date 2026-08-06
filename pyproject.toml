@@ -1,0 +1,26 @@
+[project]
+name = "gpu-kernel-dev"
+version = "0.1.0"
+description = "Local Triton/vLLM kernel dev harness interpret mode, no GPU."
+requires-python = ">=3.12"
+dependencies = [
+    "triton>=3.2.0",
+    "torch>=2.4",
+    "numpy>=1.26",
+    "pytest>=8.0",
+    "dotenv>=1.2.2"
+]
+
+# Deps only this repo is not an installable package.
+[tool.uv]
+package = false
+
+# CPU-only torch (matches the interpret-mode container). On arm64 the default
+# PyPI torch is already CPU; this index also keeps x86 builds off the CUDA wheels.
+[tool.uv.sources]
+torch = { index = "pytorch-cpu" }
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true

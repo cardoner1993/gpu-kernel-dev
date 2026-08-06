@@ -9,7 +9,7 @@ build:
 test:
 	docker run --rm -v $(PWD):/work $(IMAGE) pytest -q tests
 
-# Practice exercises — red until you implement the stubs under exercises/.
+# Practice exercises red until you implement the stubs under exercises/.
 exercises:
 	docker run --rm -v $(PWD):/work $(IMAGE) pytest -q exercises
 
