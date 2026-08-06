@@ -7,13 +7,13 @@ Goal: build hands-on Triton / vLLM kernel skills and land PRs in `triton-lang/tr
 
 ## Highlights
 
-If you only look at three things:
+Three files worth opening first:
 
-- **[`exercises/vllm/prefix_cache_leak_poc.py`](exercises/vllm/prefix_cache_leak_poc.py)** — a KV-cache timing side-channel in vLLM's prefix caching, reproduced in pure Python (no GPU). It ports vLLM's real block-hashing, shows one tenant can extract another's low-entropy prompt by timing alone, and proves `cache_salt` closes it. Self-asserting: run it, every claim checks.
-- **[`exercises/vllm/scheduler_dos_poc.py`](exercises/vllm/scheduler_dos_poc.py)** — an availability analysis of the vLLM scheduler: a shared token budget with no per-tenant cap (starvation) and a preemption path that resets `num_computed_tokens=0` (compute amplification). Mirrors the real two-phase scheduler step, with a per-tenant cap as the mitigation.
-- **[`projects/vllm-deployment/`](projects/vllm-deployment/)** — vLLM served on a Modal T4, fronted by a multi-tenant gateway (per-tenant auth, prefix-cache isolation via `cache_salt`, token-bucket rate limiting, streaming passthrough) plus a TTFT/throughput benchmark and a cold-start cost breakdown. The gateway implements the exact defenses the two PoCs motivate.
+- **[`exercises/vllm/prefix_cache_leak_poc.py`](exercises/vllm/prefix_cache_leak_poc.py)** — a KV-cache timing side-channel in vLLM's prefix caching, reproduced in pure Python, no GPU. It reuses vLLM's real block-hashing to show one tenant recovering another's low-entropy prompt from TTFT alone, then shows `cache_salt` shutting the channel. Every claim in it is a runnable assertion.
+- **[`exercises/vllm/scheduler_dos_poc.py`](exercises/vllm/scheduler_dos_poc.py)** — an availability read of the vLLM scheduler. One shared token budget with no per-tenant cap starves a victim; the preemption path zeroes `num_computed_tokens`, so a preempted request recomputes its whole prompt. The PoC mirrors the two-phase scheduler step and shows a per-tenant cap fixing the first attack.
+- **[`projects/vllm-deployment/`](projects/vllm-deployment/)** — vLLM on a Modal T4 behind a multi-tenant gateway: per-tenant auth, prefix-cache isolation via `cache_salt`, token-bucket rate limiting, streaming passthrough. Plus a TTFT/throughput benchmark and a cold-start cost breakdown. The gateway is where the two PoCs' mitigations turn into running code.
 
-The two side-channel write-ups are published on the SecAI Journal: [Prefix Cache = Prompt Leak](https://secai-journal.github.io/posts/PrefixCacheLeak/) and [One Request to Stall Them All](https://secai-journal.github.io/posts/SchedulerDoS/).
+The write-ups are on the SecAI Journal: [Prefix Cache = Prompt Leak](https://secai-journal.github.io/posts/PrefixCacheLeak/) and [One Request to Stall Them All](https://secai-journal.github.io/posts/SchedulerDoS/).
 
 ## The problem this solves
 
