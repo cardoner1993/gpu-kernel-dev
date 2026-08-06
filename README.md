@@ -5,20 +5,30 @@ Local Triton GPU-kernel development harness for a **MacBook Pro M4 (no NVIDIA GP
 Goal: build hands-on Triton / vLLM kernel skills and land PRs in `triton-lang/triton`,
 `vllm-project/vllm`, and related repos to prove a track record.
 
+## Highlights
+
+If you only look at three things:
+
+- **[`exercises/vllm/prefix_cache_leak_poc.py`](exercises/vllm/prefix_cache_leak_poc.py)** — a KV-cache timing side-channel in vLLM's prefix caching, reproduced in pure Python (no GPU). It ports vLLM's real block-hashing, shows one tenant can extract another's low-entropy prompt by timing alone, and proves `cache_salt` closes it. Self-asserting: run it, every claim checks.
+- **[`exercises/vllm/scheduler_dos_poc.py`](exercises/vllm/scheduler_dos_poc.py)** — an availability analysis of the vLLM scheduler: a shared token budget with no per-tenant cap (starvation) and a preemption path that resets `num_computed_tokens=0` (compute amplification). Mirrors the real two-phase scheduler step, with a per-tenant cap as the mitigation.
+- **[`projects/vllm-deployment/`](projects/vllm-deployment/)** — vLLM served on a Modal T4, fronted by a multi-tenant gateway (per-tenant auth, prefix-cache isolation via `cache_salt`, token-bucket rate limiting, streaming passthrough) plus a TTFT/throughput benchmark and a cold-start cost breakdown. The gateway implements the exact defenses the two PoCs motivate.
+
+The two side-channel write-ups are published on the SecAI Journal: [Prefix Cache = Prompt Leak](https://secai-journal.github.io/posts/PrefixCacheLeak/) and [One Request to Stall Them All](https://secai-journal.github.io/posts/SchedulerDoS/).
+
 ## The problem this solves
 
 - Triton has **no macOS wheels** (`pip install triton` fails on Mac).
-- Triton compiles kernels for **NVIDIA CUDA / AMD ROCm** — there is **no Apple GPU backend**.
+- Triton compiles kernels for **NVIDIA CUDA / AMD ROCm** there is **no Apple GPU backend**.
 - So real kernel *profiling* needs an NVIDIA GPU. But **correctness development** does not.
 
 ## The trick: interpret mode
 
-`TRITON_INTERPRET=1` runs Triton kernels as **pure Python on CPU** — no GPU, no compile.
+`TRITON_INTERPRET=1` runs Triton kernels as **pure Python on CPU** no GPU, no compile.
 You write the kernel once. It runs here for correctness, and the *same file* runs unchanged
 on a rented NVIDIA GPU for real profiling later.
 
 This repo runs interpret mode inside a **Linux container** (Triton ships `aarch64` Linux
-wheels that install natively on M4 — no x86 emulation).
+wheels that install natively on M4 no x86 emulation).
 
 ## Two-track workflow
 
@@ -45,7 +55,7 @@ make shell      # drop into the container to poke around
 ### Raw docker (what make runs)
 
 ```bash
-# 1. Build the image (first build ~1min: pulls python + torch-cpu + triton)
+# 1. Build the image (first build ~1min: uv installs torch-cpu + triton from pyproject.toml)
 docker build -t gpu-kernel-dev .
 
 # 2. Run the tests. Mount the repo so live edits are picked up without rebuild.
@@ -66,24 +76,29 @@ Expected test output:
 ```
 
 Notes:
-- `TRITON_INTERPRET=1` is baked into the image — kernels run as pure Python on CPU, no GPU.
+- `TRITON_INTERPRET=1` is baked into the image kernels run as pure Python on CPU, no GPU.
 - The `-v "$PWD":/work` mount means you edit files on the Mac and rerun `docker run ...`
-  with **no rebuild**. Only rerun `docker build` when `requirements.txt` or the Dockerfile change.
-- Native `aarch64` — no x86 emulation, so it's fast on M-series.
+  with **no rebuild**. Only rerun `docker build` when `pyproject.toml` or the Dockerfile change.
+- Native `aarch64` no x86 emulation, so it's fast on M-series.
 
 ## Layout
 
 ```
-kernels/        Triton kernels (vector_add, softmax — reference examples)
+kernels/        Triton kernels (vector_add, softmax reference examples)
+exercises/      Triton kernel katas + vLLM internals (sampler, KV blocks, scheduler)
+                and the two runnable security PoCs under exercises/vllm/
+projects/       vllm-deployment: serve vLLM on Modal + multi-tenant gateway,
+                benchmark, cold-start breakdown
 tests/          pytest correctness tests, TRITON_INTERPRET=1
 scripts/        contribution workflow notes (finding good-first-issues)
-Dockerfile      python:3.12 + torch(cpu) + triton
-Makefile        build / test / shell
+pyproject.toml  uv deps: torch(cpu) + triton + pytest
+Dockerfile      python:3.12 + uv sync
+Makefile        build / test / exercises / shell
 ```
 
 ## Next steps
 
-1. `make build && make test` — confirm the harness works.
-2. Read `scripts/contributing.md` — how to pick and land a first PR.
+1. `make build && make test` confirm the harness works.
+2. Read `scripts/contributing.md` how to pick and land a first PR.
 3. Write your own kernel in `kernels/`, add a test, iterate in interpret mode.
-4. When ready to profile: same kernels run on a rented GPU (track 2 — ask to scaffold it).
+4. When ready to profile: same kernels run on a rented GPU (track 2 ask to scaffold it).
