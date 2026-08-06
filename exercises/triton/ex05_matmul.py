@@ -1,4 +1,4 @@
-"""Exercise 5 — blocked matmul.  C[M,N] = A[M,K] @ B[K,N]
+"""Exercise 5 blocked matmul.  C[M,N] = A[M,K] @ B[K,N]
 
 The capstone. This is the kernel every serious Triton contributor must understand —
 it's the shape of the official matmul tutorial and the basis of attention/GEMM work.
@@ -78,8 +78,6 @@ def _matmul_kernel(a_ptr, b_ptr, c_ptr,
     c_ptrs = c_ptr + stride_cm * offs_cm[:, None] + stride_cn * offs_cn[None, :]
     c_mask = (offs_cm[:, None] < M) & (offs_cn[None, :] < N)
     tl.store(c_ptrs, accumulator, mask=c_mask)
-
-    pass
 
 
 def matmul(a: torch.Tensor, b: torch.Tensor) -> torch.Tensor:

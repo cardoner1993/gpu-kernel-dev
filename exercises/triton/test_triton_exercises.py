@@ -16,6 +16,8 @@ from exercises.triton.ex03_row_reduce import row_sum
 from exercises.triton.ex04_layernorm import layernorm
 from exercises.triton.ex05_matmul import matmul
 from exercises.triton.ex06_transpose import transpose
+from exercises.triton.ex07_rmsnorm import rmsnorm
+from exercises.triton.ex08_swiglu import swiglu
 
 
 @pytest.mark.parametrize("n", [1, 100, 1024, 5000])
@@ -61,3 +63,20 @@ def test_transpose(shape):
     torch.manual_seed(0)
     x = torch.randn(*shape)
     torch.testing.assert_close(transpose(x), x.t())
+
+
+@pytest.mark.parametrize("shape", [(2, 64), (8, 256), (4, 100)])
+def test_rmsnorm(shape):
+    torch.manual_seed(0)
+    x = torch.randn(*shape)
+    w = torch.randn(shape[1])
+    eps = 1e-5
+    ref = x * torch.rsqrt(x.pow(2).mean(dim=-1, keepdim=True) + eps) * w
+    torch.testing.assert_close(rmsnorm(x, w, eps), ref, atol=1e-4, rtol=1e-4)
+
+
+@pytest.mark.parametrize("n", [1, 128, 2048, 5000])
+def test_swiglu(n):
+    torch.manual_seed(0)
+    a, b = torch.randn(n), torch.randn(n)
+    torch.testing.assert_close(swiglu(a, b), F.silu(a) * b, atol=1e-5, rtol=1e-5)

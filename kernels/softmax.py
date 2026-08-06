@@ -1,4 +1,4 @@
-"""Row-wise softmax — one program per row, fused load/max/exp/sum/store.
+"""Row-wise softmax one program per row, fused load/max/exp/sum/store.
 
 Numerically stable (subtract row max). The pattern behind fused attention softmax.
 

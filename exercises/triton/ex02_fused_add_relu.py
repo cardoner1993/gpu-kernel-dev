@@ -1,6 +1,6 @@
-"""Exercise 2 — fused add + ReLU.  out[i] = max(x[i] + y[i], 0)
+"""Exercise 2 fused add + ReLU.  out[i] = max(x[i] + y[i], 0)
 
-Why fused: one kernel does add AND relu in a single pass over memory — half the
+Why fused: one kernel does add AND relu in a single pass over memory half the
 global-memory traffic of two separate kernels. This is the whole point of Triton.
 
 Reference: torch: `torch.relu(x + y)`.
@@ -23,7 +23,6 @@ def _add_relu_kernel(x_ptr, y_ptr, out_ptr, n_elements, BLOCK_SIZE: tl.constexpr
     y = tl.load(y_ptr + offsets, mask=mask)
     v = tl.maximum(x+y, 0)
     tl.store(out_ptr + offsets, v, mask=mask)
-    pass
 
 
 def add_relu(x: torch.Tensor, y: torch.Tensor) -> torch.Tensor:

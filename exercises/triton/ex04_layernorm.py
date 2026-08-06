@@ -1,4 +1,4 @@
-"""Exercise 4 — row-wise LayerNorm forward.
+"""Exercise 4 row-wise LayerNorm forward.
 
   mean = mean(x_row); var = mean((x_row-mean)^2)
   out  = (x_row - mean) / sqrt(var + eps) * weight + bias

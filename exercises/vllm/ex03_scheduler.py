@@ -1,10 +1,10 @@
-"""Exercise 3 — continuous-batching scheduler step (vLLM's `Scheduler` core).
+"""Exercise 3 continuous-batching scheduler step (vLLM's `Scheduler` core).
 
 Every engine step, vLLM decides who runs under a fixed token budget. Decodes are
 cheap (1 token each) and get priority so in-flight requests keep moving; leftover
 budget admits new prompts (prefill) FCFS. Rebuild one step.
 
-Spec — implement `schedule`:
+Spec implement `schedule`:
 
   schedule(waiting, running, token_budget) -> dict
 
@@ -28,9 +28,41 @@ Spec — implement `schedule`:
       "budget_used":       int,         # decode tokens + prefill tokens used
     }
 
-Do NOT read the test — implement from the spec.
+Do NOT read the test implement from the spec.
+
+See in real vLLM (upstream/vllm/vllm/v1/core/sched/scheduler.py):
+  - schedule (L433)          -> the whole step. token_budget = max_num_scheduled_tokens;
+                                phase 1 schedules RUNNING (decode), phase 2 admits WAITING (prefill)
+  - _preempt_request (L1191) -> what your toy has none of: preemption resets
+                                num_computed_tokens to 0 (see the SchedulerDoS post)
+  Your toy is one simplified step: decode-first, whole-prompt prefill, no
+  preemption and no chunked prefill.
 """
 
 
 def schedule(waiting, running, token_budget):
-    raise NotImplementedError("implement one continuous-batching scheduler step")
+    # --- Step 1: DECODE (each running request wants 1 token) ---
+    # We can only advance as many running requests as the budget allows.
+    # running[:token_budget] takes the first `token_budget` of them in FCFS order.
+    # If there are fewer running than the budget, this just takes all of them.
+    scheduled_decode = running[:token_budget]
+    decode_tokens = len(scheduled_decode)          # 1 token each
+    remaining = token_budget - decode_tokens       # budget left for prefill
+
+    # --- Step 2: PREFILL (admit new prompts with the leftover budget) ---
+    scheduled_prefill = []
+    prefill_tokens = 0
+    for req_id, prompt_len in waiting:             # FCFS: walk in order
+        if prompt_len <= remaining:                # whole prompt must fit (no chunking)
+            scheduled_prefill.append(req_id)
+            remaining -= prompt_len
+            prefill_tokens += prompt_len
+        else:
+            break                                  # stop at first that doesn't fit
+                                                   # (do NOT skip ahead to a smaller one)
+
+    return {
+        "scheduled_decode": scheduled_decode,
+        "scheduled_prefill": scheduled_prefill,
+        "budget_used": decode_tokens + prefill_tokens,
+    }

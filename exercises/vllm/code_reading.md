@@ -1,4 +1,4 @@
-# vLLM code-reading tasks — map your toys to the real repo
+# vLLM code-reading tasks map your toys to the real repo
 
 You rebuilt three mechanisms in miniature. Now find them in production `vllm`.
 Reading real code is how you spot the small, mergeable improvements that become PRs.
@@ -10,7 +10,7 @@ make shell
 git clone --depth 1 https://github.com/vllm-project/vllm /work/upstream/vllm
 ```
 
-(Read-only — you won't build vLLM here, no GPU. Just navigate the source.)
+(Read-only you won't build vLLM here, no GPU. Just navigate the source.)
 
 ## Tasks
 
@@ -19,12 +19,12 @@ git clone --depth 1 https://github.com/vllm-project/vllm /work/upstream/vllm
 - Questions to answer in your own notes:
   1. In what order does vLLM apply temperature / top_k / top_p? Same as your toy?
   2. Where is the numerically-stable softmax? Any `float("-inf")` masking like yours?
-  3. How does it handle `temperature == 0` (greedy)? Your toy divides by it — vLLM?
+  3. How does it handle `temperature == 0` (greedy)? Your toy divides by it vLLM?
 
 ### B. Paged KV blocks (maps to `ex02_kv_block_allocator.py`)
 - Start: `grep -rn "class BlockAllocator\|block_size\|free_block" vllm/ --include=*.py`.
 - Questions:
-  1. How does vLLM pick which free block to hand out — lowest id like yours, or a
+  1. How does vLLM pick which free block to hand out lowest id like yours, or a
      different policy (LRU / eviction for prefix caching)?
   2. What's a "block table" and how does a sequence map logical→physical blocks?
   3. Where does copy-on-write / block sharing happen (beam search, prefix cache)?

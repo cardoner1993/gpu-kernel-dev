@@ -1,4 +1,4 @@
-"""Exercise 1 — scale a vector by a scalar.  out[i] = x[i] * alpha
+"""Exercise 1 scale a vector by a scalar.  out[i] = x[i] * alpha
 
 Warm-up. Teaches the Triton skeleton every elementwise kernel shares:
   pid -> block offsets -> mask -> load -> compute -> store.

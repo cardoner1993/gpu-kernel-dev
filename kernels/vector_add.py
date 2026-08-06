@@ -1,4 +1,4 @@
-"""Elementwise vector add — the canonical first Triton kernel.
+"""Elementwise vector add the canonical first Triton kernel.
 
 Runs on CPU via TRITON_INTERPRET=1, unchanged on a real NVIDIA GPU.
 """

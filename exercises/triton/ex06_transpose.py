@@ -1,6 +1,6 @@
-"""Exercise 6 — matrix transpose.  out[N, M] = in[M, N].T   (out[j, i] = in[i, j])
+"""Exercise 6 matrix transpose.  out[N, M] = in[M, N].T   (out[j, i] = in[i, j])
 
-Second 2D-grid kernel (after matmul). No reduction, no tl.dot — pure addressing.
+Second 2D-grid kernel (after matmul). No reduction, no tl.dot pure addressing.
 The whole exercise is: read a tile from one layout, write it to the transposed layout.
 This is the memory-movement pattern behind attention's K^T and many fused ops.
 
@@ -22,7 +22,6 @@ Hints:
     Make sure the store mask matches whichever layout you write.
   - out has shape (N, M): stride_om moves down output rows (one per input col).
 
-TODO: implement the kernel and delete the NotImplementedError.
 """
 import torch
 import triton
@@ -33,12 +32,22 @@ import triton.language as tl
 def _transpose_kernel(in_ptr, out_ptr, M, N,
                       stride_im, stride_in, stride_om, stride_on,
                       BLOCK_M: tl.constexpr, BLOCK_N: tl.constexpr):
-    # TODO: load a [BLOCK_M, BLOCK_N] input tile, store it transposed into out
-    pass
+    pid_m = tl.program_id(axis=0)
+    pid_n = tl.program_id(axis=1)
+    offs_m = pid_m * BLOCK_M + tl.arange(0, BLOCK_M)   # input rows / output cols
+    offs_n = pid_n * BLOCK_N + tl.arange(0, BLOCK_N)   # input cols / output rows
+    mask = (offs_m[:, None] < M) & (offs_n[None, :] < N)   # 2D [BM, BN] outer product
+
+    a_ptrs = in_ptr + offs_m[:, None]*stride_im + offs_n[None, :]*stride_in
+    tile = tl.load(a_ptrs, mask=mask, other=0.0)          # [BM, BN]
+
+    # No tl.trans: send each element [m, n] straight to out[n, m] by swapping which
+    # output stride each axis multiplies. tile, b_ptrs and mask stay [BM, BN].
+    b_ptrs = out_ptr + offs_m[:, None]*stride_on + offs_n[None, :]*stride_om
+    tl.store(b_ptrs, tile, mask=mask)
 
 
 def transpose(x: torch.Tensor) -> torch.Tensor:
-    raise NotImplementedError("implement _transpose_kernel and this wrapper")
     M, N = x.shape
     out = torch.empty((N, M), dtype=x.dtype)
     BLOCK_M, BLOCK_N = 32, 32
