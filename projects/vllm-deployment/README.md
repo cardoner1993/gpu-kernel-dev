@@ -49,17 +49,17 @@ cp .env.example .env          # then edit BASE_URL / API_KEY / MODEL
 
 ## Milestones
 
-### M1 Serve the backend
+### M1: Serve the backend
 Two ways; pick one.
 
-**Option A Modal (recommended, no box to rent or manage).**
+**Option A: Modal (recommended, no box to rent or manage).**
 
 ```bash
 # modal comes from `uv sync` above; prefix commands with `uv run`
 uv run modal token new                              # one-time auth
 # API_KEY is read from .env and uploaded to the container (from_dotenv)
 
-# For benchmarking (M4+), use deploy — persistent, detached, survives your terminal:
+# For benchmarking (M4+), use deploy (persistent, detached, survives your terminal):
 uv run modal deploy modal_deploy.py                 # bring it up
 # ... run your tools against it ...
 uv run modal app stop vllm-deployment --yes         # tear it down when done (no spend)
@@ -68,13 +68,13 @@ uv run modal app stop vllm-deployment --yes         # tear it down when done (no
 Modal prints a URL like `https://<you>--vllm-deployment-serve.modal.run`. Put it
 (with `/v1`) in `.env` as `BASE_URL`. You pay only while it is warm.
 
-> **`serve` vs `deploy` — this trips people up.** `uv run modal serve modal_deploy.py`
+> **`serve` vs `deploy`: this trips people up.** `uv run modal serve modal_deploy.py`
 > is a **foreground dev process**: it runs the app *only while that terminal stays
 > attached*, live-reloads on file save, and stops the instant you Ctrl-C or the command
 > exits. So with `serve` you must keep it running in **terminal 1** and run your client/
-> benchmark in **terminal 2** — and wait for the first request to warm it. If the server
+> benchmark in **terminal 2**, and wait for the first request to warm it. If the server
 > isn't live when a request lands (started too early, or you already exited `serve`), you
-> get `modal-http: invalid function call` (HTTP 404) — that means *the backend is down*,
+> get `modal-http: invalid function call` (HTTP 404), which means *the backend is down*,
 > not a bug in your code. `deploy` avoids all this: it's detached and persistent, so a
 > single terminal is enough. Just remember `modal app stop` afterward.
 
@@ -91,7 +91,7 @@ Modal prints a URL like `https://<you>--vllm-deployment-serve.modal.run`. Put it
 > development you do not even need the GPU up: point `BASE_URL` at any endpoint, or
 > mock it.
 
-**Option B your own GPU box.**
+**Option B: your own GPU box.**
 
 ```bash
 pip install vllm
@@ -102,13 +102,35 @@ Confirm it is up: `curl $BASE_URL/v1/models -H "Authorization: Bearer $API_KEY"`
 
 Up when `/v1/models` lists your model.
 
-### M2 Client smoke test
+### T4 deploy gotchas
+
+Getting Qwen2.5-0.5B onto a Modal T4 took four fixes. Each error only appeared after the
+previous one was fixed, so expect them in this order:
+
+1. **Missing secret.** `modal.Secret.from_name(...)` needs a secret created with the CLI
+   first. `modal.Secret.from_dotenv()` uploads the local `.env` instead, which keeps the
+   gateway and the backend on the same `API_KEY`. Keep `.env` out of git.
+2. **`ImportError: cannot import name 'DTensor' from 'torch.distributed.tensor'`.**
+   vLLM 0.6.3 ships torch 2.4, where DTensor lives under `torch.distributed._tensor`. An
+   unpinned, newer `transformers` imports the public path, which needs torch 2.5 or later.
+3. **`Bfloat16 is only supported on GPUs with compute capability of at least 8.0`.**
+   The T4 (Turing, sm_75) has no bf16, and `dtype=auto` picks the model's bf16. Pass
+   `--dtype half`. Any Turing GPU needs this. FlashAttention-2 isn't supported either,
+   but vLLM falls back to xformers on its own.
+4. **`ModuleNotFoundError: No module named 'pyairports'`** on the completions path,
+   from the eager imports of the `outlines` guided-decoding backend in vLLM 0.6.3.
+
+Rather than patch 2 and 4 one by one, move the whole stack to a coherent release:
+`vllm==0.6.6.post1` and `transformers==4.47.1` (torch 2.5.1), plus `--dtype half`. These
+are the pins in `modal_deploy.py`. vLLM 0.6.6 still supports the T4.
+
+### M2: Client smoke test
 ```bash
 python client.py "Explain paged attention in one sentence."
 ```
 `client.py` retries with exponential backoff on 429/5xx, so it survives the gateway's rate limiter and cold-start 5xxs.
 
-### M3 Tune the deployment knobs
+### M3: Tune the deployment knobs
 Restart the backend changing one flag at a time; record the effect.
 
 | Flag | Controls | Try |
@@ -130,9 +152,9 @@ can increase as well the throughoutput, allowing for more concurrent sequences. 
 
 --enable-prefix-caching => Automatic Prefix Caching (APC), a mechanism that caches the computed KV (Key-Value) states of prompt prefixes to skip redundant computation for subsequent requests sharing the same starting tokens. Based on prompt division into fixed-size blocks (default 16 tokens) and computes a hash for each block.
 
-### M4 Benchmark to the SLO
-Make sure the backend is **up** first (M1 `deploy`), then wait until it answers —
-a cold start loads the model, and firing the sweep too early inflates the low-conc
+### M4: Benchmark to the SLO
+Make sure the backend is **up** first (M1 `deploy`), then wait until it answers.
+A cold start loads the model, and firing the sweep too early inflates the low-conc
 rows (or 404s if it isn't live yet):
 
 ```bash
@@ -145,7 +167,7 @@ python benchmark.py --concurrency 1 2 4 8 16 --requests 64 --slo-ttft-p95-ms 400
 appends each level to `results.csv`, and exits non-zero if the SLO p95 is missed.
 Warmup requests are fired untimed so a cold first request doesn't skew p95.
 
-### M5 Build the multi-tenant gateway
+### M5: Build the multi-tenant gateway
 ```bash
 uvicorn gateway:app --port 9000        # runs in front of your vLLM BASE_URL
 ```
@@ -159,7 +181,7 @@ GATEWAY_URL=http://localhost:9000/v1 TENANT_KEY=tenant-a-key python client.py "h
 
 Two tenants with different keys both work; an unknown key gets 401.
 
-### M6 Prove the security properties
+### M6: Prove the security properties
 ```bash
 python security_probe.py --prefix "SYSTEM: internal build 4821" --through-gateway
 ```
@@ -171,7 +193,7 @@ The probe uses a significance test over trials (not a single-shot timing) and ru
 the two-tenant isolation check through the gateway. The leak is gone across tenants,
 and one tenant's flood does not break another's SLO.
 
-### M7 Observe it
+### M7: Observe it
 vLLM exposes Prometheus metrics at `$BASE_URL/../metrics`. Scrape the ones that
 matter for these attacks:
 
@@ -184,13 +206,13 @@ Watch `vllm:num_preemptions_total` (the DoS amplifier from the post) and
 
 Under M6's flood, the preemption spike is visible in `num_preemptions_total`.
 
-### M8 Put your own Triton kernel inside vLLM
+### M8: Put your own Triton kernel inside vLLM
 Where the deployment project meets the Triton exercises. Replace Qwen2.5's RMSNorm
 with the kernel you wrote in `exercises/triton/ex07_rmsnorm.py`, prove the output is
 still correct, and measure your kernel against vLLM's fused CUDA one.
 
 ```bash
-# correctness A/B (GPU only — Triton needs CUDA, won't run on the Mac)
+# correctness A/B (GPU only: Triton needs CUDA and won't run on the Mac)
 cd projects/vllm-deployment            # MUST run from here: the repo-root pyproject pulls
                                        # triton (no Mac wheel) and uv will fail before Modal
 uv run modal run test_kernel_swap.py   # ships kernel_swap to a T4, runs compare_kernels()
@@ -216,8 +238,8 @@ https://<you>--vllm-deployment-serve-patched.modal.run   # your Triton RMSNorm
 ```
 
 First request to either is a cold start: container boot + weights (cached in the Volume
-after the first ever pull) + engine init. Poll until it answers before timing anything —
-a cold start folded into your first TTFT reading will dominate the result.
+after the first ever pull) + engine init. Poll until it answers before timing anything.
+A cold start folded into your first TTFT reading will dominate the result.
 
 ```bash
 # 1. WARM IT FIRST. `deploy` only registers the function; web_server containers boot on
@@ -232,7 +254,7 @@ uv run modal app logs vllm-deployment | grep --line-buffered kernel_swap
 #   [kernel_swap] patched vllm...layernorm.RMSNorm.forward with the Triton kernel
 #   [kernel_swap] first patched RMSNorm call -> Triton kernel is live   <- must appear
 
-# 3. same prompt, GREEDY, against each URL — output must be TOKEN-IDENTICAL.
+# 3. same prompt, GREEDY, against each URL. Output must be TOKEN-IDENTICAL.
 #    Use curl with temperature=0, not client.py: client.py samples at 0.7 by default,
 #    so its output differs run to run and proves nothing.
 for U in serve serve-patched; do
@@ -257,7 +279,7 @@ Notes:
   missing the patched server **fails loudly** rather than booting unauthenticated.
 - `serve_patched` ships the repo into the container (`add_local_dir` → `/root/repo`) and
   sets `PYTHONPATH`, because it must `import kernel_swap` and `exercises.triton.ex07_rmsnorm`.
-  `serve` doesn't — it only shells out to the `vllm` binary.
+  `serve` doesn't: it only shells out to the `vllm` binary.
 - Both scale to zero after 2 min idle. Two functions warm at once = two T4s billed, so
   don't leave them both up while you write up the table.
 
@@ -267,12 +289,12 @@ the monkeypatch, and the in-process patch-then-serve entrypoint; `serve_patched`
 `modal_deploy.py` is the Modal function above.
 
 Three things that will bite you, on purpose:
-1. **Precision** — model is fp16; ex07 sums `x*x` in fp16 and fails `allclose`. vLLM
+1. **Precision.** The model is fp16; ex07 sums `x*x` in fp16 and fails `allclose`. vLLM
    does the variance in fp32. You need an fp32-accumulation path.
-2. **Fused residual add** — vLLM's real forward is `fused_add_rms_norm(x, residual)`
+2. **Fused residual add.** vLLM's real forward is `fused_add_rms_norm(x, residual)`
    (norm + residual add in one kernel, residual updated in place). Your wrapper must
    handle both `forward(x)` and `forward(x, residual)`.
-3. **You'll likely be slower** — vLLM's kernel is fused + autotuned. Slower is the
+3. **You'll likely be slower.** vLLM's kernel is fused + autotuned. Slower is the
    expected result; the deliverable is explaining the gap from a profile (M9).
 
 Patch location gotcha: the server boots via a `vllm serve` **subprocess**, which you
@@ -296,8 +318,8 @@ vLLM 0.6.6's API server does not build the engine in the process you launch. Fro
 context = multiprocessing.get_context("spawn")
 ```
 
-`spawn` re-imports every module from scratch in the child, so `patch_qwen2_rmsnorm()` —
-applied correctly, before `run_server`, in the parent — never reached the model. The
+`spawn` re-imports every module from scratch in the child, so `patch_qwen2_rmsnorm()`,
+applied correctly before `run_server` in the parent, never reached the model. The
 engine child ran **stock vLLM**. The in-process patch-then-serve entrypoint exists to
 defeat the `vllm serve` subprocess boundary; there is a *second* process boundary one
 layer deeper, and nothing about the
@@ -306,7 +328,7 @@ failure is visible: the server boots, serves correct tokens, and logs the "patch
 The tell was a **missing** log line. `[kernel_swap] patched ...` printed (parent), but
 `[kernel_swap] first patched RMSNorm call` never did, because no patched forward ever ran.
 This is exactly why proof-of-patch must be a counter inside the forward and not
-`if Cls.forward == my_fn` — the tautological check passes in precisely this scenario.
+`if Cls.forward == my_fn`: the tautological check passes in precisely this scenario.
 
 The first token-identity run "passed" for the worst possible reason: both servers were
 running the same stock kernel. **A green result whose mechanism you haven't verified is
@@ -326,7 +348,7 @@ comparison is patched-vs-stock rather than "single process vs MP frontend".
 
 Token-identity held despite the rounding-order difference (vLLM casts to fp16 before the
 weight multiply, ex07 rounds once at store). On this prompt no logit was close enough for
-~1 ULP to flip an argmax. That is luck, not a guarantee — a longer generation or a
+~1 ULP to flip an argmax. That is luck, not a guarantee. A longer generation or a
 different prompt can still diverge.
 
 **Stock baseline** (64 requests per level):
@@ -338,18 +360,18 @@ different prompt can still diverge.
 | 8 | 716.3 | 847.0 | 480.0 |
 
 **Patched: not measured.** The workspace hit its Modal spend limit mid-run and every
-request returned `modal-http: workspace is disabled`. The comparison row is still open —
+request returned `modal-http: workspace is disabled`. The comparison row is still open:
 raise the spend limit, warm `serve-patched`, and re-run the identical sweep.
 
 Note TTFT p95 is ~2x the project's 400 ms SLO even at concurrency 1. That is a T4 +
 `--disable-frontend-multiprocessing` baseline, not a tuned one; the SLO was written for an
 A10G. Retune the target or the hardware before reading anything into it.
 
-### M10 Cold starts, container lifecycle, and what warm costs
+### M10: Cold starts, container lifecycle, and what warm costs
 
 M1-M9 all assumed a warm server. Real deployments are cold most of the time: scale-to-zero
 saves money, then the next user waits. This milestone measures that wait, then buys it down
-on purpose — and rebuilds the server the way Modal deployments are actually structured.
+on purpose, and rebuilds the server the way Modal deployments are actually structured.
 
 A cold start is four stacked phases with four different fixes:
 
@@ -380,9 +402,9 @@ request, and the engine lives in memory across requests. Three things fall out o
   `modal.parameter()` lets one class serve both, so the benchmark compares identical paths.
 - **Snapshots become possible.** You can't checkpoint a subprocess's model; you can
   checkpoint a container whose `enter()` you control. Splitting `@modal.enter(snap=True)`
-  (CPU-safe) from `snap=False` (CUDA) is the hard part — CUDA state does not survive
+  (CPU-safe) from `snap=False` (CUDA) is the hard part: CUDA state does not survive
   checkpoint/restore.
-- **Real ASGI.** `asgi_app()` returns vLLM's FastAPI directly — no port polling, no
+- **Real ASGI.** `asgi_app()` returns vLLM's FastAPI directly: no port polling, no
   `Popen`, no orphan process on shutdown.
 
 Measure all four configurations into one table (`variant` column in `results.csv`):
@@ -398,7 +420,7 @@ Don't jump to `min_containers=1`. It always works, teaches nothing, and is the o
 that bills you while idle. The exercise is knowing what the other three buy first.
 
 The goal is to name which knob bought the most seconds per dollar *for a given traffic
-pattern* — and why that answer flips for a service with 10x the request rate. The cost
+pattern*, and why that answer flips for a service with 10x the request rate. The cost
 table is pending a live run (see Status).
 
 ## Status
