@@ -21,7 +21,7 @@ docker run --rm -v "$PWD":/work gpu-kernel-dev pytest -q exercises/vllm -k ex02
 docker run --rm -v "$PWD":/work gpu-kernel-dev pytest -q exercises/triton -k scale
 ```
 
-## Triton track write real kernels
+## Triton track: write real kernels
 
 Runs in interpret mode (CPU). The same file runs unchanged on an NVIDIA GPU
 later. Do them in order each builds on the last.
@@ -40,7 +40,7 @@ later. Do them in order each builds on the last.
 Each stub `raise NotImplementedError`. Implement the `@triton.jit` kernel,
 delete the raise, run the test.
 
-## vLLM track rebuild the core mechanisms in Python
+## vLLM track: rebuild the core mechanisms in Python
 
 vLLM's hard parts are the serving mechanisms, not CUDA. Rebuild them small and
 testable (no GPU, no install), then the real codebase makes sense.
