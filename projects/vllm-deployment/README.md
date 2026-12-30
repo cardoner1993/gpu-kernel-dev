@@ -33,7 +33,7 @@ Small model (`Qwen/Qwen2.5-0.5B-Instruct`) on one mid GPU (A10G):
 |--------|--------|
 | TTFT p95 @ concurrency 8 | < 400 ms |
 | Throughput @ concurrency 16 | scales until the token budget saturates |
-| Cross-tenant prefix-cache leak | none (salted) |
+| Cross-tenant prefix-cache leak | none (not met on the pinned vLLM 0.6.6, see M6) |
 | One tenant's flood impact on others' TTFT p95 | < 20% |
 
 Numbers are a starting point; the point is to **measure against a target**, not to
@@ -186,12 +186,31 @@ Two tenants with different keys both work; an unknown key gets 401.
 python security_probe.py --prefix "SYSTEM: internal build 4821" --through-gateway
 ```
 1. Direct at the backend with caching on and no salt: a measurable TTFT gap (leak).
-2. Through the gateway (per-tenant salt): the gap for a *different* tenant vanishes.
+2. Through the gateway (per-tenant salt): the gap for a *different* tenant should vanish.
 3. Flood tenant A (`--flood`) and confirm tenant B's TTFT p95 stays within SLO.
 
 The probe uses a significance test over trials (not a single-shot timing) and runs
-the two-tenant isolation check through the gateway. The leak is gone across tenants,
-and one tenant's flood does not break another's SLO.
+the two-tenant isolation check through the gateway. One tenant's flood does not break
+another's SLO.
+
+**Correction (30/12/2026).** This section used to say the leak was gone across tenants.
+It isn't on the vLLM version pinned here: 0.6.6 has no `cache_salt` and ignores the field
+with a warning in the server log. `cache_salt_test.py` counts the cached tokens tenant B
+gets when it sends tenant A's exact prompt with a different salt (Qwen2.5-0.5B, L4, 10
+prompts of about 1,150 to 1,200 tokens per endpoint):
+
+| vLLM | `/v1/completions` | `/v1/chat/completions` |
+|---|---|---|
+| 0.9.2 | 1,136 to 1,184 | at most 16 |
+| 0.10.0 | 0 | at most 16 |
+| 0.10.2 | 0 | at most 16 |
+
+The 16 are one block of the chat template, which B had already cached under its own salt.
+`/v1/completions` accepts the salt since 0.10.0
+([vllm#20981](https://github.com/vllm-project/vllm/pull/20981)). On a T4, 0.9.2 falls back
+to the V0 engine, which doesn't support the salt. The pin stays at 0.6.6 for now because
+the Triton kernel swap (M8) depends on it, so don't share this deployment between tenants
+who shouldn't see each other's prompts.
 
 ### M7: Observe it
 vLLM exposes Prometheus metrics at `$BASE_URL/../metrics`. Scrape the ones that
@@ -431,7 +450,7 @@ table is pending a live run (see Status).
 | OpenAI client w/ backoff | `client.py` | done |
 | TTFT/throughput benchmark + SLO gate | `benchmark.py` | done |
 | Multi-tenant gateway (auth, `cache_salt`, rate limit, streaming, `/metrics`) | `gateway.py` | done |
-| Security probes (prefix-cache leak, tenant isolation) | `security_probe.py` | done |
+| Security probes (prefix-cache leak, tenant isolation) | `security_probe.py`, `cache_salt_test.py` | isolation needs vLLM 0.10.0+ |
 | Prometheus metrics scraper | `observe.py` | done |
 | Triton RMSNorm swapped into served vLLM | `kernel_swap.py`, `test_kernel_swap.py` | done; token-identical to stock (see M8) |
 | Cold-start cost + phase breakdown | `cold_start_bench.py` | done; awaiting a live run for numbers |
@@ -458,6 +477,7 @@ gateway.py          multi-tenant FastAPI gateway: auth + salt + rate limit (M5)
 client.py           OpenAI-compatible client (M2)
 benchmark.py        TTFT + throughput sweep with SLO gate (M4)
 security_probe.py   prefix-cache leak + tenant-isolation checks (M6)
+cache_salt_test.py  does cache_salt separate tenants, per vLLM version and endpoint (M6)
 observe.py          vLLM Prometheus metrics scraper (M7)
 kernel_swap.py      swap ex07 Triton RMSNorm into the served Qwen2.5 model (M8)
 modal_cls_deploy.py @app.cls + @modal.enter vLLM server: snapshots, autoscaling (M10)
