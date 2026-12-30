@@ -44,8 +44,13 @@ RATE_PER_SEC = 5.0
 BURST = 10.0
 
 app = FastAPI(title="multi-tenant vLLM gateway")
-_upstream = httpx.AsyncClient(base_url=BACKEND, timeout=120.0,
-                              headers={"Authorization": f"Bearer {BACKEND_KEY}"})
+_upstream = httpx.AsyncClient(
+    base_url=BACKEND,
+    timeout=120.0,
+    headers={"Authorization": f"Bearer {BACKEND_KEY}"},
+    # vLLM closes idle connections after 5 s, so drop ours first.
+    limits=httpx.Limits(max_connections=100, max_keepalive_connections=20, keepalive_expiry=4),
+)
 
 
 @dataclass
