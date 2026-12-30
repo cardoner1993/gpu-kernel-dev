@@ -98,7 +98,7 @@ pip install vllm
 bash serve.sh
 ```
 
-Confirm it is up: `curl $BASE_URL/v1/models -H "Authorization: Bearer $API_KEY"`.
+Confirm it is up: `curl $BASE_URL/models -H "Authorization: Bearer $API_KEY"`.
 
 Up when `/v1/models` lists your model.
 
