@@ -190,12 +190,12 @@ python security_probe.py --prefix "SYSTEM: internal build 4821" --through-gatewa
 1. Direct at the backend with caching on and no salt: a TTFT gap (leak), if you are close
    enough to the server to see it.
 2. Through the gateway (per-tenant salt): the gap for a *different* tenant should vanish.
-3. Flood tenant A (`--flood`) and confirm tenant B's TTFT p95 stays within SLO.
+3. Flood tenant A and confirm tenant B's TTFT p95 stays within SLO. Not built or measured yet.
 
 The two-tenant check counts cached tokens in the backend's `/metrics` instead of timing,
-with a new prompt per trial. One tenant's flood does not break another's SLO.
+with a new prompt per trial.
 
-Run on 30/12/2026 (`serve` on vLLM 0.36.0, gateway on a laptop, 10 trials per endpoint):
+Run on 30/12/2026 (`serve` on vLLM 0.36.0, gateway on a laptop, `--trials 10`):
 tenant B got 0 cached tokens on both endpoints, tenant A's repeat got up to 1,152 on
 `/v1/completions` and 1,216 on `/v1/chat/completions`. With both tenants given the same
 salt on purpose, B got the full hit and the probe reported a leak. Timing alone showed
@@ -232,7 +232,7 @@ python observe.py            # scrape + print the key gauges over time
 Watch `vllm:num_preemptions_total` (the DoS amplifier from the post) and
 `vllm:kv_cache_usage_perc` while M6's flood runs.
 
-Under M6's flood, the preemption spike is visible in `num_preemptions_total`.
+Under a flood, expect the preemptions to show up in `num_preemptions_total`.
 
 ### M8: Put your own Triton kernel inside vLLM
 Where the deployment project meets the Triton exercises. Replace Qwen2.5's RMSNorm
