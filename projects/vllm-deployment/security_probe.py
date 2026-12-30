@@ -1,20 +1,14 @@
 """M5 the prefix-cache timing signal against a live vLLM server.
 
-Ties the "Prefix Cache = Prompt Leak" post to a real deployment. Steps:
-  1. Warm the cache by sending a request that starts with `--prefix`.
-  2. Time a request with the SAME prefix (should hit the cache -> lower TTFT).
-  3. Time a request with a DIFFERENT prefix (miss -> higher TTFT).
-  4. Repeat the matching request but with a per-request `cache_salt`: the salt
-     changes the block hash, so it misses even though the tokens match, and the
-     TTFT gap disappears. That is the mitigation.
-
-Requires the server started WITH --enable-prefix-caching (see serve.sh).
-Timing on a shared network is noisy; we average `--trials` runs.
+Ties the "Prefix Cache = Prompt Leak" post to a real deployment. Each trial sends a new
+prompt (miss), the same prompt again (hit) and the same prompt with a `cache_salt` (should
+miss). Timing on a shared network is noisy; raise --trials if the numbers overlap.
 
     python security_probe.py --prefix "SYSTEM: internal build 4821"
+    python security_probe.py --through-gateway     # two tenants, counts cached tokens
 
-Note: `cache_salt` is passed via extra_body; the server must be a vLLM version
-that supports it. If your build ignores it, step 4 will still show a gap.
+Requires the server started WITH --enable-prefix-caching, and vLLM 0.10.0 or later for
+`cache_salt` on /v1/completions. Older versions ignore it and still answer 200.
 """
 from __future__ import annotations
 
@@ -23,6 +17,7 @@ import os
 import statistics
 import time
 import math
+import uuid
 
 import httpx
 from dotenv import load_dotenv
@@ -56,9 +51,9 @@ def timed_completion(base_url: str, api_key: str, model: str, prompt: str,
     return time.perf_counter() - t0
 
 
-def avg_ttft(fn, trials: int) -> float:
-    xs = [fn() for _ in range(trials)]
-    return statistics.mean(xs)
+def fresh_prompt(prefix: str) -> str:
+    """`prefix` plus about 1,150 tokens nobody has sent before."""
+    return prefix + " " + " ".join(uuid.uuid4().hex for _ in range(40))
 
 
 def is_significant(hit_samples: list[float], miss_samples: list[float]) -> bool:
@@ -80,42 +75,46 @@ def is_significant(hit_samples: list[float], miss_samples: list[float]) -> bool:
     return bool_is_significant
 
 
-def two_tenant_isolation(gateway_url: str, prefix: str, trials: int) -> None:
-    """Prove tenant isolation through the gateway.
+def cached_tokens(metrics_url: str) -> float:
+    """Total prompt tokens the backend has served from its prefix cache."""
+    text = httpx.get(metrics_url, timeout=10.0).raise_for_status().text
+    return sum(float(line.rsplit(" ", 1)[1]) for line in text.splitlines()
+               if line.startswith("vllm:prefix_cache_hits_total"))
 
-    Tenant A and tenant B use different API keys, so the gateway assigns them
-    different cache_salts. A warms the cache with `prefix`; B then sends the SAME
-    prefix and must MISS (its salt differs) despite identical tokens — no cross-tenant
-    leak; A repeats and HITs its own warm cache. Prints the three TTFTs and reports
-    whether the A-vs-B gap is significant.
+
+def two_tenant_isolation(gateway_url: str, metrics_url: str, prefix: str, trials: int) -> bool:
+    """Tenant B must get nothing from tenant A's cache through the gateway.
+
+    Counts cached tokens on the backend instead of timing: over a network the gap is
+    smaller than the jitter. Every trial uses a new prompt, otherwise B hits its own cache
+    from the previous trial. Run it with no other traffic on the backend.
     """
     model = os.environ.get("MODEL", "Qwen/Qwen2.5-0.5B-Instruct")
-    prompt = prefix + " continue this text please"
-
-    # 1. tenant A warms the cache under A's salt (gateway sets it from the key)
-    timed_completion(gateway_url, "tenant-a-key", model, prompt)
-
-    # 2. tenant B, SAME tokens but B's salt -> must miss (cold), no cross-tenant leak
-    b_samples = [timed_completion(gateway_url, "tenant-b-key", model, prompt)
-                 for _ in range(trials)]
-    ttft_b = statistics.mean(b_samples)
-
-    # 3. tenant A again, same prefix -> hits A's warm cache -> fast
-    a_samples = [timed_completion(gateway_url, "tenant-a-key", model, prompt)
-                 for _ in range(trials)]
-    ttft_a = statistics.mean(a_samples)
-
-    isolated = is_significant(a_samples, b_samples)
-
-    print(f"tenant A (warmed, hit)   TTFT ~ {ttft_a*1000:7.1f} ms")
-    print(f"tenant B (same tokens)   TTFT ~ {ttft_b*1000:7.1f} ms")
-    print(f"A faster than B by ~ {(ttft_b - ttft_a)*1000:.1f} ms")
-    print()
-    if isolated:
-        print("ISOLATION HOLDS: B missed despite identical tokens (different salt).")
-    else:
-        print("WARNING: no clear gap -- B may be reading A's cache, or just noise. "
-              "Increase --trials.")
+    isolated = True
+    for path in ("completions", "chat/completions"):
+        rows = []
+        for _ in range(trials):
+            prompt = fresh_prompt(prefix)
+            body = ({"prompt": prompt} if path == "completions"
+                    else {"messages": [{"role": "user", "content": prompt}]})
+            row = []
+            for key in ("tenant-a-key", "tenant-b-key", "tenant-a-key"):
+                before = cached_tokens(metrics_url)
+                httpx.post(f"{gateway_url}/{path}",
+                           json={"model": model, "max_tokens": 1, "temperature": 0, **body},
+                           headers={"Authorization": f"Bearer {key}"},
+                           timeout=60.0).raise_for_status()
+                time.sleep(1)
+                row.append(cached_tokens(metrics_url) - before)
+            rows.append(row)
+        first, other, again = (max(c) for c in zip(*rows))
+        # B may reuse the short shared start (chat template, --prefix) it cached under its own salt.
+        ok = other < min(r[2] for r in rows) / 2
+        isolated &= ok
+        print(f"/v1/{path}: max cached tokens  A first {first:.0f} | "
+              f"B same prompt {other:.0f} | A again {again:.0f}  -> "
+              f"{'isolated' if ok else 'LEAK'}")
+    return isolated
 
 
 def main() -> None:
@@ -128,36 +127,27 @@ def main() -> None:
 
     if args.through_gateway:
         gateway_url = os.environ.get("GATEWAY_URL", "http://localhost:9000/v1")
-        two_tenant_isolation(gateway_url, args.prefix, args.trials)
-        return
+        backend = os.environ.get("BASE_URL", "http://localhost:8000/v1")
+        metrics_url = backend.rstrip("/").removesuffix("/v1") + "/metrics"
+        raise SystemExit(not two_tenant_isolation(gateway_url, metrics_url, args.prefix, args.trials))
 
     base_url = os.environ.get("BASE_URL", "http://localhost:8000/v1")
     api_key = os.environ.get("API_KEY", "dev-key-change-me")
     model = os.environ.get("MODEL", "Qwen/Qwen2.5-0.5B-Instruct")
 
-    match_prompt = args.prefix + " continue this text please"
-    other_prompt = "UNRELATED unrelated prompt with no shared prefix at all here"
+    miss, hit, salted = [], [], []
+    for _ in range(args.trials):
+        prompt = fresh_prompt(args.prefix)
+        for samples, salt in ((miss, None), (hit, None), (salted, uuid.uuid4().hex)):
+            samples.append(timed_completion(base_url, api_key, model, prompt, cache_salt=salt))
 
-    # 1. warm the cache with the prefix
-    timed_completion(base_url, api_key, model, match_prompt)
-
-    # 2/3. matching (hit) vs non-matching (miss)
-    hit = avg_ttft(lambda: timed_completion(base_url, api_key, model, match_prompt), args.trials)
-    miss = avg_ttft(lambda: timed_completion(base_url, api_key, model, other_prompt), args.trials)
-
-    # 4. matching tokens but a distinct salt -> should miss like a cold request
-    salted = avg_ttft(
-        lambda: timed_completion(base_url, api_key, model, match_prompt, cache_salt="tenant-x"),
-        args.trials,
-    )
-
-    print(f"cached prefix (hit)      TTFT ~ {hit*1000:7.1f} ms")
-    print(f"different prefix (miss)  TTFT ~ {miss*1000:7.1f} ms")
-    print(f"same tokens + cache_salt TTFT ~ {salted*1000:7.1f} ms")
-    print()
-    print(f"hit is faster than miss by ~ {(miss-hit)*1000:.1f} ms  (the oracle)")
-    print(f"with a salt the gap should shrink toward the miss baseline")
-    print("(expect noise; increase --trials if the numbers are not separated)")
+    for name, xs in (("first time (miss)", miss), ("same prompt (hit)", hit),
+                     ("same prompt, new salt", salted)):
+        print(f"{name:<22} TTFT ~ {statistics.mean(xs)*1000:7.1f} ms")
+    if not is_significant(hit, miss):
+        print("hit vs miss gap is within the noise, so this says nothing about the salt")
+        return
+    print(f"hit vs miss gap is real, the salt {'hides' if is_significant(hit, salted) else 'does NOT hide'} it")
 
 
 if __name__ == "__main__":

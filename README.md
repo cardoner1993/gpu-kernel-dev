@@ -3,7 +3,7 @@
 A hands-on lab for Triton kernels and vLLM internals. Kernels are written and tested in
 Triton's interpret mode on a laptop with no NVIDIA GPU, and the same files run unchanged
 on a rented GPU. It also has two runnable vLLM security PoCs and a multi-tenant vLLM
-deployment on a Modal T4, with real benchmark numbers.
+deployment on Modal, with real benchmark numbers from a T4.
 
 I built it on a MacBook Pro M4 to learn GPU kernels and vLLM well enough to contribute
 upstream (`triton-lang/triton`, `vllm-project/vllm`).
@@ -14,7 +14,7 @@ Three files worth opening first:
 
 - **[`exercises/vllm/prefix_cache_leak_poc.py`](exercises/vllm/prefix_cache_leak_poc.py)**: a KV-cache timing side-channel in vLLM's prefix caching, reproduced in pure Python, no GPU. It reuses vLLM's real block-hashing to show one tenant recovering another's low-entropy prompt from TTFT alone, then shows `cache_salt` shutting the channel. Every claim in it is a runnable assertion.
 - **[`exercises/vllm/scheduler_dos_poc.py`](exercises/vllm/scheduler_dos_poc.py)**: an availability read of the vLLM scheduler. One shared token budget with no per-tenant cap starves a victim; the preemption path zeroes `num_computed_tokens`, so a preempted request recomputes its whole prompt. The PoC mirrors the two-phase scheduler step and shows a per-tenant cap fixing the first attack.
-- **[`projects/vllm-deployment/`](projects/vllm-deployment/)**: vLLM on a Modal T4 behind a multi-tenant gateway with per-tenant auth, a per-tenant `cache_salt` (needs vLLM 0.10.0 or later, the pinned 0.6.6 ignores it), token-bucket rate limiting, streaming passthrough. Plus a TTFT/throughput benchmark and a cold-start cost breakdown. The gateway is where the two PoCs' mitigations turn into running code. The README also lists the [four errors](projects/vllm-deployment/README.md#t4-deploy-gotchas) it took to get vLLM serving on a T4.
+- **[`projects/vllm-deployment/`](projects/vllm-deployment/)**: vLLM on a Modal L4 behind a multi-tenant gateway with per-tenant auth, a per-tenant `cache_salt` (needs vLLM 0.10.0 or later), token-bucket rate limiting, streaming passthrough. Plus a TTFT/throughput benchmark and a cold-start cost breakdown. The gateway is where the two PoCs' mitigations turn into running code. The README also lists the [four errors](projects/vllm-deployment/README.md#t4-deploy-gotchas) it took to get vLLM serving on a T4.
 
 The write-ups are on the SecAI Journal: [Prefix Cache = Prompt Leak](https://secai-journal.github.io/posts/PrefixCacheLeak/) and [One Request to Stall Them All](https://secai-journal.github.io/posts/SchedulerDoS/).
 
