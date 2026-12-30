@@ -121,7 +121,7 @@ async def proxy(request: Request, authorization: str | None = Header(default=Non
 
     body = await request.json()
     body = apply_cache_salt(body, tenant)
-    path = request.url.path  # /v1/chat/completions or /v1/completions
+    path = request.url.path.removeprefix("/v1")  # BASE_URL already ends in /v1
 
     if body.get("stream"):
         # Open the upstream stream and check status BEFORE returning 200, so an
