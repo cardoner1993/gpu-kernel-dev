@@ -4,7 +4,7 @@ vLLM exposes a Prometheus endpoint at `<server>/metrics` (note: NOT under /v1).
 For the attacks in this project, two gauges tell the story:
 
   vllm:num_preemptions_total   the DoS amplifier (each preemption = wasted recompute)
-  vllm:gpu_cache_usage_perc    KV-cache pressure (rises before preemptions start)
+  vllm:kv_cache_usage_perc    KV-cache pressure (rises before preemptions start)
 
 Run this in one terminal while you fire benchmark.py --flood in another.
 
@@ -26,14 +26,14 @@ load_dotenv()
 BASE_URL = os.environ.get("BASE_URL", "http://localhost:8000/v1")
 METRICS_URL = urljoin(BASE_URL.rstrip("/") + "/", "../metrics")
 
-WATCH = ("vllm:num_preemptions_total", "vllm:gpu_cache_usage_perc",
+WATCH = ("vllm:num_preemptions_total", "vllm:kv_cache_usage_perc",
          "vllm:num_requests_running", "vllm:num_requests_waiting")
 
 
 def parse_prometheus(text: str, names: tuple[str, ...]) -> dict[str, float]:
     """Pull the named metrics out of Prometheus text format.
 
-    Lines look like `vllm:gpu_cache_usage_perc{...} 0.83`. Comment lines (starting
+    Lines look like `vllm:kv_cache_usage_perc{...} 0.83`. Comment lines (starting
     with '#') are skipped; each remaining line is split into the metric name (before
     '{' or the first space) and its trailing float. Returns {name: value} for names
     in `names`; a per-model name keeps its last-seen value.

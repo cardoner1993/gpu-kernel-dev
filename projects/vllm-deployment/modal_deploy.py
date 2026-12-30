@@ -25,16 +25,23 @@ from pathlib import Path
 
 MODEL = "Qwen/Qwen2.5-0.5B-Instruct"
 # Cost control (see the "Modal free tier" section in README):
-#   T4 (~$0.59/hr, 16GB) is plenty for a 0.5B model and the cheapest GPU here.
-#   Only bump to A10G/A100 for bigger models. Scale-to-zero + the weight cache
-#   below mean you only spend credits while actively testing.
-GPU = "T4"
+#   L4 is the smallest GPU here that current vLLM fully supports. The M8 kernel swap
+#   stays on a T4 with vLLM 0.6.6, the version it patches. Scale-to-zero + the weight
+#   cache below mean you only spend credits while actively testing.
+GPU = "L4"
+M8_GPU = "T4"
 PORT = 8000
 
 PROJ_DIR = "/root/repo/projects/vllm-deployment"
 
-# vLLM image. Pin a version so deploys are reproducible.
+# vLLM image. Pin a version so deploys are reproducible. cache_salt needs >= 0.10.0.
 image = (
+    modal.Image.debian_slim(python_version="3.12")
+    .pip_install("vllm==0.36.0", "huggingface_hub[hf_transfer]")
+    .env({"HF_HUB_ENABLE_HF_TRANSFER": "1"})
+)
+
+m8_image = (
     modal.Image.debian_slim(python_version="3.12")
     # Pin the whole stack to one coherent, T4-working era. transformers is pinned
     # to the vllm-0.6.6 release window so a newer transformers can't drift the
@@ -68,6 +75,34 @@ def serve() -> None:
         "--host", "0.0.0.0",
         "--port", str(PORT),
         "--api-key", os.environ["API_KEY"],
+        "--max-model-len", "4096",
+        "--gpu-memory-utilization", "0.90",
+        "--max-num-seqs", "64",
+        "--enable-prefix-caching",
+    ]
+    subprocess.Popen(" ".join(cmd), shell=True)
+
+
+@app.function(
+    image=m8_image,
+    gpu=M8_GPU,
+    volumes={"/root/.cache/huggingface": hf_cache},
+    secrets=[modal.Secret.from_dotenv()],   # uploads .env (API_KEY) into the container at deploy
+    timeout=60 * 60,
+    scaledown_window=60 * 2,      # scale to zero 2 min after last request (save credits)
+)
+@modal.concurrent(max_inputs=100)  # let one container handle many concurrent requests
+@modal.web_server(port=PORT, startup_timeout=60 * 10)
+def serve_stock() -> None:
+    """Stock vLLM 0.6.6 on a T4: the baseline for serve_patched (M8), nothing else."""
+    import os
+    import subprocess
+
+    cmd = [
+        "vllm", "serve", MODEL,
+        "--host", "0.0.0.0",
+        "--port", str(PORT),
+        "--api-key", os.environ["API_KEY"],
         "--dtype", "half",            # T4 (compute 7.5) has no bfloat16; force float16
         "--max-model-len", "4096",
         "--gpu-memory-utilization", "0.90",
@@ -81,13 +116,13 @@ def serve() -> None:
     subprocess.Popen(" ".join(cmd), shell=True)
 
 
-# serve_patched needs the same GPU/volume/secret setup as serve() plus the repo riding
+# serve_patched needs the same GPU/volume/secret setup as serve_stock() plus the repo riding
 # along so the container can `import kernel_swap`. Modal re-imports THIS module inside the
 # container as /root/modal_deploy.py, where parents[2] does not exist -- so the path work
 # is local-only. /root/repo -> `exercises.triton.ex07_rmsnorm`; PROJ_DIR -> `import kernel_swap`.
 # .env() is a BUILD step, so it must come BEFORE add_local_dir: Modal refuses build steps
 # after add_local_* (those files are mounted at container start, not baked into the image).
-patched_image = image.env({"PYTHONPATH": f"/root/repo:{PROJ_DIR}"})
+patched_image = m8_image.env({"PYTHONPATH": f"/root/repo:{PROJ_DIR}"})
 if modal.is_local():
     REPO_ROOT = Path(__file__).resolve().parents[2]
     patched_image = patched_image.add_local_dir(   # last: keeps edits from rebuilding the image
@@ -99,7 +134,7 @@ if modal.is_local():
 
 @app.function(
     image=patched_image,
-    gpu=GPU,
+    gpu=M8_GPU,
     volumes={"/root/.cache/huggingface": hf_cache},
     secrets=[modal.Secret.from_dotenv()],   # API_KEY, same as serve()
     timeout=60 * 60,
@@ -108,7 +143,7 @@ if modal.is_local():
 @modal.concurrent(max_inputs=100)
 @modal.web_server(port=PORT, startup_timeout=60 * 10)
 def serve_patched() -> None:
-    """Serve the SAME model/flags as serve(), but through your Triton RMSNorm.
+    """Serve the SAME model/flags as serve_stock(), but through your Triton RMSNorm.
 
     Subprocess, not in-process: web_server expects this function to start something and
     return, while serve_with_patched_kernel() blocks. A thread would not work either --

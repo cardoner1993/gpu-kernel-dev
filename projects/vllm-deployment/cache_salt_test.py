@@ -65,9 +65,10 @@ def run(version):
         p.terminate()
 
 
-def image(vllm, transformers):
+def image(vllm, transformers=None):
     return (modal.Image.debian_slim(python_version="3.12")
-            .pip_install(f"vllm=={vllm}", f"transformers=={transformers}", "huggingface_hub[hf_transfer]")
+            .pip_install(f"vllm=={vllm}", *([f"transformers=={transformers}"] if transformers else []),
+                         "huggingface_hub[hf_transfer]")
             .env({"HF_HUB_ENABLE_HF_TRANSFER": "1"}))
 
 
@@ -89,9 +90,15 @@ def v0_10_2():
     return run("0.10.2")
 
 
+@app.function(image=image("0.36.0"), **opts)
+def v0_36_0():
+    return run("0.36.0")
+
+
 @app.local_entrypoint()
-def main():
+def main(only: str = ""):
     import json
-    calls = [f.spawn() for f in (v0_9_2, v0_10_0, v0_10_2)]
+    fns = {"0.9.2": v0_9_2, "0.10.0": v0_10_0, "0.10.2": v0_10_2, "0.36.0": v0_36_0}
+    calls = [f.spawn() for v, f in fns.items() if only in ("", v)]
     for c in calls:
         print("RESULT", json.dumps(c.get()))

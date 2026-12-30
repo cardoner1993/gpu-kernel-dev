@@ -33,7 +33,7 @@ Small model (`Qwen/Qwen2.5-0.5B-Instruct`) on one mid GPU (A10G):
 |--------|--------|
 | TTFT p95 @ concurrency 8 | < 400 ms |
 | Throughput @ concurrency 16 | scales until the token budget saturates |
-| Cross-tenant prefix-cache leak | none (not met on the pinned vLLM 0.6.6, see M6) |
+| Cross-tenant prefix-cache leak | none (needs vLLM 0.10.0 or later, see M6) |
 | One tenant's flood impact on others' TTFT p95 | < 20% |
 
 Numbers are a starting point; the point is to **measure against a target**, not to
@@ -80,7 +80,7 @@ Modal prints a URL like `https://<you>--vllm-deployment-serve.modal.run`. Put it
 
 > **Modal free tier is it enough?** Yes, comfortably, for this project. Modal
 > gives new accounts monthly free credits (currently around $30). `modal_deploy.py`
-> defaults to a **T4** GPU (~$0.60/hr) because a 0.5B model does not need more, so
+> serves from an **L4**, the smallest GPU here that current vLLM fully supports, so
 > the credits cover **dozens of hours** of *active* time. Three things keep the burn
 > low: (1) the server **scales to zero** 2 minutes after the last request, so idle
 > costs nothing; (2) model weights are cached in a Modal **Volume**, so you download
@@ -104,6 +104,8 @@ Up when `/v1/models` lists your model.
 
 ### T4 deploy gotchas
 
+These apply to the 0.6.6 stack on a T4, now only used for M8 and M10.
+
 Getting Qwen2.5-0.5B onto a Modal T4 took four fixes. Each error only appeared after the
 previous one was fixed, so expect them in this order:
 
@@ -122,7 +124,7 @@ previous one was fixed, so expect them in this order:
 
 Rather than patch 2 and 4 one by one, move the whole stack to a coherent release:
 `vllm==0.6.6.post1` and `transformers==4.47.1` (torch 2.5.1), plus `--dtype half`. These
-are the pins in `modal_deploy.py`. vLLM 0.6.6 still supports the T4.
+are the pins behind `serve_stock` and `serve_patched`. vLLM 0.6.6 still supports the T4.
 
 ### M2: Client smoke test
 ```bash
@@ -185,17 +187,24 @@ Two tenants with different keys both work; an unknown key gets 401.
 ```bash
 python security_probe.py --prefix "SYSTEM: internal build 4821" --through-gateway
 ```
-1. Direct at the backend with caching on and no salt: a measurable TTFT gap (leak).
+1. Direct at the backend with caching on and no salt: a TTFT gap (leak), if you are close
+   enough to the server to see it.
 2. Through the gateway (per-tenant salt): the gap for a *different* tenant should vanish.
 3. Flood tenant A (`--flood`) and confirm tenant B's TTFT p95 stays within SLO.
 
-The probe uses a significance test over trials (not a single-shot timing) and runs
-the two-tenant isolation check through the gateway. One tenant's flood does not break
-another's SLO.
+The two-tenant check counts cached tokens in the backend's `/metrics` instead of timing,
+with a new prompt per trial. One tenant's flood does not break another's SLO.
+
+Run on 30/12/2026 (`serve` on vLLM 0.36.0, gateway on a laptop, 10 trials per endpoint):
+tenant B got 0 cached tokens on both endpoints, tenant A's repeat got up to 1,152 on
+`/v1/completions` and 1,216 on `/v1/chat/completions`. With both tenants given the same
+salt on purpose, B got the full hit and the probe reported a leak. Timing alone showed
+nothing from the laptop: about 660 ms TTFT for a hit and a miss alike. Next to the server
+the one-token answer took about 22 ms instead of 33.
 
 **Correction (30/12/2026).** This section used to say the leak was gone across tenants.
-It isn't on the vLLM version pinned here: 0.6.6 has no `cache_salt` and ignores the field
-with a warning in the server log. `cache_salt_test.py` counts the cached tokens tenant B
+It wasn't: the server ran vLLM 0.6.6, which has no `cache_salt` and ignores the field.
+`serve` now runs 0.36.0 on an L4. `cache_salt_test.py` counts the cached tokens tenant B
 gets when it sends tenant A's exact prompt with a different salt (Qwen2.5-0.5B, L4, 10
 prompts of about 1,150 to 1,200 tokens per endpoint):
 
@@ -204,13 +213,13 @@ prompts of about 1,150 to 1,200 tokens per endpoint):
 | 0.9.2 | 1,136 to 1,184 | at most 16 |
 | 0.10.0 | 0 | at most 16 |
 | 0.10.2 | 0 | at most 16 |
+| 0.36.0 | 0 | 0 |
 
 The 16 are one block of the chat template, which B had already cached under its own salt.
 `/v1/completions` accepts the salt since 0.10.0
 ([vllm#20981](https://github.com/vllm-project/vllm/pull/20981)). On a T4, 0.9.2 falls back
-to the V0 engine, which doesn't support the salt. The pin stays at 0.6.6 for now because
-the Triton kernel swap (M8) depends on it, so don't share this deployment between tenants
-who shouldn't see each other's prompts.
+to the V0 engine, which doesn't support the salt. `serve_stock`, `serve_patched` (M8) and
+`modal_cls_deploy.py` (M10) still run 0.6.6, so don't put tenants on those.
 
 ### M7: Observe it
 vLLM exposes Prometheus metrics at `$BASE_URL/../metrics`. Scrape the ones that
@@ -221,7 +230,7 @@ python observe.py            # scrape + print the key gauges over time
 ```
 
 Watch `vllm:num_preemptions_total` (the DoS amplifier from the post) and
-`vllm:gpu_cache_usage_perc` while M6's flood runs.
+`vllm:kv_cache_usage_perc` while M6's flood runs.
 
 Under M6's flood, the preemption spike is visible in `num_preemptions_total`.
 
@@ -239,20 +248,20 @@ uv run modal run test_kernel_swap.py   # ships kernel_swap to a T4, runs compare
 
 #### Running the stock-vs-patched comparison
 
-`modal_deploy.py` exposes **two** functions in the same app, on the same GPU, with the
-same flags: `serve` (stock, `vllm serve` subprocess) and `serve_patched` (your kernel,
+`modal_deploy.py` exposes **two** functions for this, on the same GPU, with the
+same flags: `serve_stock` (stock, `vllm serve` subprocess) and `serve_patched` (your kernel,
 via `kernel_swap.py`'s `__main__`). One deploy brings up both, so you benchmark them
 back to back without redeploying.
 
 ```bash
 cd projects/vllm-deployment
-uv run modal deploy modal_deploy.py    # brings up BOTH serve and serve_patched
+uv run modal deploy modal_deploy.py    # brings up serve_stock and serve_patched
 ```
 
 Modal prints one URL per function:
 
 ```
-https://<you>--vllm-deployment-serve.modal.run           # stock
+https://<you>--vllm-deployment-serve-stock.modal.run     # stock
 https://<you>--vllm-deployment-serve-patched.modal.run   # your Triton RMSNorm
 ```
 
@@ -276,16 +285,16 @@ uv run modal app logs vllm-deployment | grep --line-buffered kernel_swap
 # 3. same prompt, GREEDY, against each URL. Output must be TOKEN-IDENTICAL.
 #    Use curl with temperature=0, not client.py: client.py samples at 0.7 by default,
 #    so its output differs run to run and proves nothing.
-for U in serve serve-patched; do
+for U in serve-stock serve-patched; do
   curl -s https://cardoner1993--vllm-deployment-$U.modal.run/v1/completions \
     -H "Authorization: Bearer $API_KEY" -H 'Content-Type: application/json' \
     -d '{"model":"Qwen/Qwen2.5-0.5B-Instruct","prompt":"Explain paged attention in one paragraph.","max_tokens":128,"temperature":0}' \
     | python -c 'import json,sys; print(json.load(sys.stdin)["choices"][0]["text"])' > "/tmp/$U.txt"
 done
-diff /tmp/serve.txt /tmp/serve-patched.txt && echo "TOKEN-IDENTICAL"
+diff /tmp/serve-stock.txt /tmp/serve-patched.txt && echo "TOKEN-IDENTICAL"
 
 # 4. benchmark each at the SAME shapes, then diff the tables
-BASE_URL=https://cardoner1993--vllm-deployment-serve.modal.run/v1 \
+BASE_URL=https://cardoner1993--vllm-deployment-serve-stock.modal.run/v1 \
   python benchmark.py --concurrency 1 4 8 --requests 64
 BASE_URL=https://cardoner1993--vllm-deployment-serve-patched.modal.run/v1 \
   python benchmark.py --concurrency 1 4 8 --requests 64
@@ -298,7 +307,7 @@ Notes:
   missing the patched server **fails loudly** rather than booting unauthenticated.
 - `serve_patched` ships the repo into the container (`add_local_dir` → `/root/repo`) and
   sets `PYTHONPATH`, because it must `import kernel_swap` and `exercises.triton.ex07_rmsnorm`.
-  `serve` doesn't: it only shells out to the `vllm` binary.
+  `serve_stock` doesn't: it only shells out to the `vllm` binary.
 - Both scale to zero after 2 min idle. Two functions warm at once = two T4s billed, so
   don't leave them both up while you write up the table.
 
@@ -354,7 +363,7 @@ running the same stock kernel. **A green result whose mechanism you haven't veri
 not a result.**
 
 Fix: `--disable-frontend-multiprocessing` on both servers (takes the in-process
-`build_engine()` branch). On `serve_patched` it's mandatory; on `serve` it's there so the
+`build_engine()` branch). On `serve_patched` it's mandatory; on `serve_stock` it's there so the
 comparison is patched-vs-stock rather than "single process vs MP frontend".
 
 **Verified after the fix:**
@@ -450,7 +459,7 @@ table is pending a live run (see Status).
 | OpenAI client w/ backoff | `client.py` | done |
 | TTFT/throughput benchmark + SLO gate | `benchmark.py` | done |
 | Multi-tenant gateway (auth, `cache_salt`, rate limit, streaming, `/metrics`) | `gateway.py` | done |
-| Security probes (prefix-cache leak, tenant isolation) | `security_probe.py`, `cache_salt_test.py` | isolation needs vLLM 0.10.0+ |
+| Security probes (prefix-cache leak, tenant isolation) | `security_probe.py`, `cache_salt_test.py` | done; isolation needs vLLM 0.10.0+ |
 | Prometheus metrics scraper | `observe.py` | done |
 | Triton RMSNorm swapped into served vLLM | `kernel_swap.py`, `test_kernel_swap.py` | done; token-identical to stock (see M8) |
 | Cold-start cost + phase breakdown | `cold_start_bench.py` | done; awaiting a live run for numbers |
@@ -470,8 +479,8 @@ not). They're marked as such below rather than filled with guesses.
 ## Files
 
 ```
-modal_deploy.py     serve vLLM on a Modal GPU from the Mac: `serve` stock (M1, option A)
-                    + `serve_patched` with the Triton RMSNorm kernel
+modal_deploy.py     serve vLLM on a Modal GPU from the Mac: `serve` (M1, option A),
+                    `serve_stock` and `serve_patched` (M8, vLLM 0.6.6)
 serve.sh            vllm serve command for your own GPU box (M1, option B)
 gateway.py          multi-tenant FastAPI gateway: auth + salt + rate limit (M5)
 client.py           OpenAI-compatible client (M2)
